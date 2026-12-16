@@ -1,0 +1,55 @@
+rules_version = '2';
+
+// Speak Telugu Firestore rules.
+//
+// Every customer is a family. A signed-in parent carries the custom claims { familyId, role: 'parent' }
+// (set by the setupFamily Cloud Function) and is a member of exactly one family.
+//
+// The app talks to the REST API, and the API (Admin SDK, not limited by these rules) is the only
+// writer, so clients can only READ their own family. All XP, coin and badge rules live on the server.
+//
+//   users/{uid}                              server only (uid -> familyId)
+//   families/{f}                             members read; server writes (name, timeZone, plan)
+//     members/{uid}                          a member reads their own entry
+//     learners/{id}                          members read
+//     progress/{id}  and  days/{date}        members read
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    function signedIn() { return request.auth != null; }
+    // A member only while families/{f}/members/{uid} exists, so removing that doc locks them out at once.
+    function member(f) {
+      return signedIn()
+        && request.auth.token.familyId == f
+        && exists(/databases/$(db)/documents/families/$(f)/members/$(request.auth.uid));
+    }
+
+    match /users/{uid} {
+      allow read, write: if false;
+    }
+
+    match /families/{f} {
+      allow read: if member(f);
+      allow write: if false;
+
+      match /members/{uid} {
+        allow read: if member(f) && uid == request.auth.uid;
+        allow write: if false;
+      }
+
+      match /learners/{id} {
+        allow read: if member(f);
+        allow write: if false;
+      }
+
+      match /progress/{id} {
+        allow read: if member(f);
+        allow write: if false;
+        match /days/{date} {
+          allow read: if member(f);
+          allow write: if false;
+        }
+      }
+    }
+  }
+}

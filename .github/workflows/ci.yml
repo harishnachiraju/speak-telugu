@@ -1,0 +1,53 @@
+# Checks every pull request and every push to main: content sync, unit tests, the frontend build
+# and the Firestore security-rules tests on the emulator.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            functions/package-lock.json
+            frontend/package-lock.json
+
+      - uses: actions/setup-java@v4   # the Firestore emulator needs Java 21+
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install
+        run: npm run install:all
+
+      - name: Content copies are in sync
+        run: npm run check-content
+
+      - name: Unit tests
+        run: npm test --prefix functions
+
+      - name: Build the web app
+        run: npm run build --prefix frontend
+        env:
+          VITE_FIREBASE_CONFIG: '{"apiKey":"ci","authDomain":"localhost","projectId":"demo-speak-telugu","appId":"ci"}'
+
+      - name: Security-rules tests (Firestore emulator)
+        run: npm run test:rules

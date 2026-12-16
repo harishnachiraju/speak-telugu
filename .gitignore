@@ -1,0 +1,20 @@
+node_modules/
+dist/
+.env
+**/.env
+.env.local
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+# Android / Capacitor (added when the app is wrapped)
+android/app/build/
+android/.gradle/
+*.keystore
+*.jks
+local.properties

@@ -96,7 +96,7 @@ jobs:
           case ",$ONLY," in *,hosting,*) echo "hosting=true" >> "$GITHUB_OUTPUT";; esac
           case ",$ONLY," in *,functions,*) echo "functions=true" >> "$GITHUB_OUTPUT";; esac
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: steps.cfg.outputs.ready == 'true'
         with:
           node-version: 22

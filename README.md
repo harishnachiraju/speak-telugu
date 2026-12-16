@@ -80,12 +80,11 @@ All except `health` and `content` need `Authorization: Bearer <Firebase ID token
 
 Change endpoints accept an optional `clientActionId` (8-64 chars, `A-Za-z0-9_-`) and return `{ progress, newBadges }`.
 
-## Going live (one-time setup)
+## Deploying
 
-1. Create a Firebase project (Blaze plan) and set a budget alert. Keep a separate staging project.
-2. Enable Authentication › Google. Add your domain to Authorized domains.
-3. `firebase use --add` (the repo defaults to the emulator-only project `demo-speak-telugu`).
-4. `npm run build && firebase deploy`.
+GitHub Actions deploys for you: merging to `main` runs CI and then deploys to **staging**; production is a
+manual, approved run of Actions › Deploy. One-time setup (two Firebase projects, a keyless GitHub-to-Google
+login) is in [docs/DEPLOY.md](docs/DEPLOY.md), with scripts in `infra/gcp/`.
 
 ## Roadmap
 

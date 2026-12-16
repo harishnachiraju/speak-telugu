@@ -1,0 +1,169 @@
+# Deploys Speak Telugu to Firebase.
+#
+#   staging     deploys by itself after CI passes on main
+#   production  deploy by hand: Actions > Deploy > Run workflow (main only; add required reviewers to the
+#               "production" environment in GitHub if you want an approval step)
+#
+# Each environment is a GitHub Environment (Settings > Environments) with its own variables, so staging
+# and production are different Firebase projects:
+#   FIREBASE_PROJECT   the Firebase project id
+#   SITE_URL           https://<project>.web.app (or the custom domain)
+#   GCP_WIF_PROVIDER   workload identity provider  (printed by infra/gcp/setup-github-deploy.sh)
+#   GCP_DEPLOY_SA      deploy service account      (printed by infra/gcp/setup-github-deploy.sh)
+#   ALLOWED_ORIGINS    optional: extra browser origins allowed to call the API (comma-separated)
+#
+# Until an environment's variables are set, automatic runs skip the deploy instead of failing.
+# One-time setup: docs/DEPLOY.md
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Where to deploy
+        type: choice
+        options: [staging, production]
+        default: staging
+      target:
+        description: What to deploy
+        type: choice
+        options: [all, hosting, functions, firestore]
+        default: all
+
+permissions:
+  contents: read
+  id-token: write   # lets GitHub sign in to Google Cloud without a stored key
+
+concurrency:
+  group: deploy-${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'staging' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Automatic runs only when CI passed; manual runs always.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'staging' }}
+    env:
+      FIREBASE_PROJECT: ${{ vars.FIREBASE_PROJECT }}
+      SITE_URL: ${{ vars.SITE_URL }}
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Check this environment is set up
+        id: cfg
+        env:
+          EVENT: ${{ github.event_name }}
+          TARGET_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'staging' }}
+          REF: ${{ github.ref }}
+          WIF: ${{ vars.GCP_WIF_PROVIDER }}
+          DEPLOY_SA: ${{ vars.GCP_DEPLOY_SA }}
+        run: |
+          if [ "$TARGET_ENV" = "production" ] && [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Production deploys only run from main (this run is on $REF)"; exit 1
+          fi
+          missing=""
+          [ -n "$FIREBASE_PROJECT" ] || missing="$missing FIREBASE_PROJECT"
+          [ -n "$SITE_URL" ]         || missing="$missing SITE_URL"
+          [ -n "$WIF" ]              || missing="$missing GCP_WIF_PROVIDER"
+          [ -n "$DEPLOY_SA" ]        || missing="$missing GCP_DEPLOY_SA"
+          if [ -n "$missing" ]; then
+            if [ "$EVENT" = "workflow_dispatch" ]; then
+              echo "::error::The $TARGET_ENV environment is missing variables:$missing (see docs/DEPLOY.md)"; exit 1
+            fi
+            echo "::notice::Skipping the automatic $TARGET_ENV deploy: set these variables on the $TARGET_ENV environment first:$missing"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Work out what to deploy
+        if: steps.cfg.outputs.ready == 'true'
+        id: plan
+        env:
+          TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'all' }}
+        run: |
+          if [ "$TARGET" = "all" ]; then ONLY="hosting,functions,firestore"; else ONLY="$TARGET"; fi
+          echo "only=$ONLY" >> "$GITHUB_OUTPUT"
+          case ",$ONLY," in *,hosting,*) echo "hosting=true" >> "$GITHUB_OUTPUT";; esac
+          case ",$ONLY," in *,functions,*) echo "functions=true" >> "$GITHUB_OUTPUT";; esac
+
+      - uses: actions/setup-node@v4
+        if: steps.cfg.outputs.ready == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            functions/package-lock.json
+            frontend/package-lock.json
+
+      - name: Install
+        if: steps.cfg.outputs.ready == 'true'
+        run: npm run install:all
+
+      - name: Tests (the deploy never ships code that fails them)
+        if: steps.cfg.outputs.ready == 'true'
+        run: npm run test:unit
+
+      - name: Build the web app
+        if: steps.plan.outputs.hosting == 'true'
+        run: |
+          npm run build
+          printf '{"commit":"%s"}\n' "$SHA" > frontend/dist/version.json
+
+      - name: API settings
+        if: steps.plan.outputs.functions == 'true'
+        env:
+          ALLOWED_ORIGINS: ${{ vars.ALLOWED_ORIGINS }}
+        run: |
+          : > functions/.env
+          if [ -n "$ALLOWED_ORIGINS" ]; then printf 'ALLOWED_ORIGINS=%s\n' "$ALLOWED_ORIGINS" >> functions/.env; fi
+
+      - name: Sign in to Google Cloud
+        if: steps.cfg.outputs.ready == 'true'
+        id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+          create_credentials_file: true
+
+      - name: Deploy to Firebase
+        if: steps.cfg.outputs.ready == 'true'
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.auth.outputs.credentials_file_path }}
+          ONLY: ${{ steps.plan.outputs.only }}
+        run: npx firebase deploy --only "$ONLY" --project "$FIREBASE_PROJECT" --non-interactive --force
+
+      - name: Smoke test
+        if: steps.cfg.outputs.ready == 'true' && (steps.plan.outputs.hosting == 'true' || steps.plan.outputs.functions == 'true')
+        run: |
+          sleep 10
+          curl -fsS --retry 6 --retry-delay 8 "$SITE_URL/api/v1/health"; echo
+          curl -fsS "$SITE_URL/api/v1/content" | grep -q '"greetings.hello"' && echo "OK /api/v1/content"
+          if [ "${{ steps.plan.outputs.hosting }}" = "true" ]; then
+            curl -fsS "$SITE_URL/" | grep -q 'id="root"' && echo "OK /"
+            for i in 1 2 3 4 5 6; do
+              if curl -fsS "$SITE_URL/version.json" | grep -q "$SHA"; then echo "Site is serving commit $SHA"; exit 0; fi
+              sleep 8
+            done
+            echo "::error::/version.json is not serving this commit"; exit 1
+          fi
+
+      - name: Summary
+        if: steps.cfg.outputs.ready == 'true' && success()
+        run: |
+          echo "Deployed ${SHA::7} (${{ steps.plan.outputs.only }}) to $FIREBASE_PROJECT at $SITE_URL" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove settings file
+        if: always()
+        run: rm -f functions/.env

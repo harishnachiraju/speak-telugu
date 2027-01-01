@@ -48,11 +48,12 @@ gcloud iam service-accounts add-iam-policy-binding "$DEPLOY_SA" --quiet \
   --role="roles/iam.workloadIdentityUser" \
   --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL}/attribute.repository/${REPO}" >/dev/null
 
+# cloudfunctions.admin (not .developer): firebase deploy sets the IAM policy that makes HTTPS functions public.
 echo "== Roles for deploying Hosting, 2nd-gen Functions and Firestore rules/indexes"
 for ROLE in \
   roles/firebasehosting.admin \
   roles/firebase.viewer \
-  roles/cloudfunctions.developer \
+  roles/cloudfunctions.admin \
   roles/run.admin \
   roles/cloudbuild.builds.editor \
   roles/artifactregistry.writer \
